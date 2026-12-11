@@ -4,6 +4,8 @@ Queries over the semantic annotations of a world.
 
 from __future__ import annotations
 
+from coraplex.plans.context_extensions import RobotAccess
+from cramph import context
 from krrood.inheritance_path_length import (
     nearest_common_ancestor,
     inheritance_path_length,
@@ -22,7 +24,7 @@ from krrood.entity_query_language.factories import (
 from krrood.entity_query_language.query.query import Entity
 from krrood.entity_query_language.predicate import symbolic_function, length
 from krrood.utils import recursive_subclasses
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3, Pose, Pose2D, Point2
 from semantic_digital_twin.predefined_maps.kitchen_environment import KitchenEnvironment
 
 from semantic_digital_twin.reasoning.predicates import (
@@ -31,13 +33,14 @@ from semantic_digital_twin.reasoning.predicates import (
     compute_euclidean_planar_distance,
     OverFloorPlan,
 )
+from semantic_digital_twin.robots.robot_parts import AbstractRobot
 from semantic_digital_twin.semantic_annotations.mixins import (
     HasSupportingSurface,
     IsPerceivable,
     HasRootBody,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Room, Sofa, Table, Shelf, CounterTop, Wall, \
-    Bedroom, LivingRoom
+    Bedroom, LivingRoom, Kitchen
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Color
 
@@ -307,3 +310,52 @@ def closest_object_in_a_room(
             ignore_dimension=ignore_dimension,
         )
     )
+
+def drive_to_free_space(
+    *, robot: AbstractRobot, goal: SemanticAnnotation, margin: float = 2.0
+) -> Pose2D | None:
+    """
+    Finds where the robot's base can stand nearest the middle of a goal, facing it.
+
+    :param robot: A robot with a mobile base, whose size decides where it fits.
+    :param goal: The annotation to drive to, such as a room or a table.
+    :param margin: How far, beyond its radius, the base is to keep from obstacles.
+    :return: The pose on the floor of the room the goal's middle lies over, or None if
+        it lies over no room's floor.
+    :raises MissingMobileBaseError: If the robot has no mobile base.
+    """
+    world = goal._world
+    middle = goal.as_bounding_box_collection_in_frame(world.root).bounding_box().center
+    room = variable(Room, world.semantic_annotations)
+    goal_room = next(
+        an(
+            entity(room).where(
+                OverFloorPlan(
+                    pose=Pose(position=middle, reference_frame=world.root),
+                    floor=room.floor.root,
+                )
+            )
+        ).evaluate(),
+        None,
+    )
+    if goal_room is None:
+        return None
+
+    free_space = goal_room.floor.navigable_space(robot=robot, margin=margin)
+    position = world.transform(
+        free_space.nearest_free_point(
+            point=Point2(middle.x, middle.y, reference_frame=world.root)
+        ),
+        world.root,
+    )
+    return Pose2D(
+        position,
+        yaw=math.atan2(float(middle.y - position.y), float(middle.x - position.x)),
+    )
+
+
+# world = KitchenEnvironment().create_world()
+# robot = world.get_semantic_annotation_by_name("trash_can")
+#
+#
+# print(drive_to_free_space(robot= robot, goal=world.get_semantic_annotations_by_type(Kitchen)[0]))
